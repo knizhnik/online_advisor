@@ -53,6 +53,8 @@
 
 PG_MODULE_MAGIC;
 
+void	_PG_init(void);
+
 /* GUC variables */
 static bool do_instrumentation = false;
 static bool log_time = false;
@@ -92,6 +94,11 @@ static ExecutorEnd_hook_type prev_ExecutorEnd = NULL;
 #endif
 #endif
 
+#if PG_VERSION_NUM>=190000
+#define INSTR_TIME_GET(x) INSTR_TIME_GET_DOUBLE(x)
+#else
+#define INSTR_TIME_GET(x) x
+#endif
 
 typedef struct {
 	bitmapword words[FIXED_SET_WORDS];
@@ -218,11 +225,7 @@ typedef struct
 
 static AdvisorState* state;
 
-#if PG_VERSION_NUM>=180000
-static bool advisor_ExecutorStart(QueryDesc *queryDesc, int eflags);
-#else
 static void advisor_ExecutorStart(QueryDesc *queryDesc, int eflags);
-#endif
 static void advisor_ExecutorEnd(QueryDesc *queryDesc);
 
 static size_t
@@ -232,7 +235,11 @@ advisor_shmem_size(void)
 }
 
 static void
+#if PG_VERSION_NUM>=190000
+advisor_init_state(void *ptr, void* arg)
+#else
 advisor_init_state(void *ptr)
+#endif
 {
 	AdvisorState* state = (AdvisorState*)ptr;
 	memset(state, 0, sizeof(*state));
@@ -255,7 +262,11 @@ advisor_init_shmem(void)
 		state = GetNamedDSMSegment("online_advisor",
 								   advisor_shmem_size(),
 								   advisor_init_state,
-								   &found);
+								   &found
+#if PG_VERSION_NUM>=190000
+								   , NULL
+#endif
+								   );
 		if (state == NULL)
 		{
 			elog(LOG, "[online-advisor]: Failed to get named DSM segment: %m");
@@ -457,7 +468,9 @@ _PG_init(void)
 							 NULL,
 							 NULL);
 
+#if PG_VERSION_NUM>=150000
 	MarkGUCPrefixReserved("online_advisor");
+#endif
 
 #if PG_VERSION_NUM<170000
 #if PG_VERSION_NUM>=150000
@@ -622,7 +635,7 @@ AddProposal(Proposal* prop, QueryDesc *queryDesc, List* qual, double value, size
 			}
 			filter_clauses[i].agg = aggregate(filter_clauses[i].agg, value);
 			filter_clauses[i].n_calls += 1;
-			filter_clauses[i].elapsed += queryDesc->totaltime->total;
+			filter_clauses[i].elapsed += INSTR_TIME_GET(queryDesc->totaltime->total);
 		}
 	}
 }
@@ -773,16 +786,9 @@ is_system_query(QueryDesc *queryDesc)
 /*
  * ExecutorStart hook: start up logging if needed
  */
-#if PG_VERSION_NUM>=180000
-static bool
-advisor_ExecutorStart(QueryDesc *queryDesc, int eflags)
-{
-	bool plan_valid;
-#else
 static void
 advisor_ExecutorStart(QueryDesc *queryDesc, int eflags)
 {
-#endif
 	do_analyze = do_instrumentation && !is_system_query(queryDesc);
 	if (do_analyze)
 	{
@@ -793,16 +799,10 @@ advisor_ExecutorStart(QueryDesc *queryDesc, int eflags)
 		compile_time = (double)(GetCurrentTimestamp() - GetCurrentStatementStartTimestamp()) / USECS_PER_SEC;
 	}
 
-#if PG_VERSION_NUM>=180000
-	plan_valid = prev_ExecutorStart
-		? prev_ExecutorStart(queryDesc, eflags)
-		: standard_ExecutorStart(queryDesc, eflags);
-#else
 	if (prev_ExecutorStart)
 		prev_ExecutorStart(queryDesc, eflags);
 	else
 		standard_ExecutorStart(queryDesc, eflags);
-#endif
 
 	if (do_analyze)
 	{
@@ -811,9 +811,6 @@ advisor_ExecutorStart(QueryDesc *queryDesc, int eflags)
 		MemoryContextSwitchTo(oldcxt);
 		executor_stats_called = false;
 	}
-#if PG_VERSION_NUM>=180000
-	return plan_valid;
-#endif
 }
 
 /*
@@ -843,7 +840,7 @@ advisor_ExecutorEnd(QueryDesc *queryDesc)
 		 */
 		if (!executor_stats_called) /* avoid self-inspection */
 		{
-			double execute_time = queryDesc->totaltime->total;
+			double execute_time = INSTR_TIME_GET(queryDesc->totaltime->total);
 			double planning_overhead = compile_time / execute_time;
 
 			SpinLockAcquire(&state->spinlock);
