@@ -104,10 +104,28 @@ typedef struct {
 	bitmapword words[FIXED_SET_WORDS];
 } FixedBitmapset;
 
+/*
+ * Can attribute be represented in the fixed set?
+ * False for system (negative) and whole-row (zero) attribute numbers
+ * and for columns beyond the set capacity.
+ */
+static inline bool
+fbms_is_valid_member(int mbr)
+{
+	return mbr > 0 && mbr < FIXED_SET_SIZE;
+}
+
+/*
+ * fbms_add_member - add mbr to the set
+ *
+ * Values which do not fit in the set are ignored: this has to be checked in
+ * release builds as well, because otherwise we write outside the set.
+ */
 static void
 fbms_add_member(FixedBitmapset* set, int mbr)
 {
-	Assert(mbr < FIXED_SET_SIZE);
+	if (!fbms_is_valid_member(mbr))
+		return;
 	set->words[WORDNUM(mbr)] |= (bitmapword)1 << BITNUM(mbr);
 }
 
@@ -168,7 +186,8 @@ fbms_is_subset(const FixedBitmapset *a, const FixedBitmapset *b)
 static bool
 fbms_is_member(int mbr, const FixedBitmapset *set)
 {
-	Assert(mbr < FIXED_SET_SIZE);
+	if (!fbms_is_valid_member(mbr))
+		return false;
 	return (set->words[WORDNUM(mbr)] & ((bitmapword)1 << BITNUM(mbr))) != 0;
 }
 
@@ -573,8 +592,8 @@ AddProposal(Proposal* prop, QueryDesc *queryDesc, List* qual, double value, size
 				{
 					int varattno = IS_SPECIAL_VARNO(var->varno) ? var->varattnosyn : var->varattno;
 					relno = varno;
-					if (var->varattno > 0 &&
-						var->varattno < FIXED_SET_SIZE &&
+					/* Check the same attribute number which is used as set member */
+					if (fbms_is_valid_member(varattno) &&
 						!fbms_is_member(varattno, &colmap) &&
 						varno >= 1 && /* not synthetic var */
 						varno <= list_length(rtable))
